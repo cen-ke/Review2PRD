@@ -41,12 +41,16 @@ def clean_reviews_with_stats(reviews):
         text = ""
 
         if isinstance(review, dict):
-            # 按优先级尝试多个常见字段名
+            # 按优先级尝试多个常见字段名（兼容 JSON / CSV / XLSX 列头）
             text = (
                 review.get("content")
                 or review.get("review")
                 or review.get("text")
                 or review.get("comment")
+                or review.get("评论")
+                or review.get("评论内容")
+                or review.get("内容")
+                or review.get("正文")
                 or ""
             )
         elif isinstance(review, str):
@@ -82,6 +86,13 @@ def clean_reviews_with_stats(reviews):
 
         review_copy["content"] = text
         review_copy["review_id"] = review_id
+
+        # 兼容 CSV/XLSX 的中文 rating 列名
+        if "rating" not in review_copy:
+            for rkey in ("评分", "打分", "星级", "rating"):
+                if rkey in review and review[rkey] is not None:
+                    review_copy["rating"] = review[rkey]
+                    break
 
         cleaned_reviews.append(review_copy)
 

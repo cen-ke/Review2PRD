@@ -2,8 +2,10 @@ import json
 import html
 import re
 import hashlib
+import os
 
 import streamlit as st
+from dotenv import load_dotenv
 
 from modules.cleaner import clean_reviews, clean_reviews_with_stats
 from modules.analyzer import analyze_reviews
@@ -12,6 +14,13 @@ from modules.testcase_generator import generate_testcases
 from modules.validator import validate_traceability
 from modules.collector import fetch_app_reviews
 from modules.exporter import export_prd_to_markdown, export_prd_to_docx
+
+
+# =========================================================
+# ENVIRONMENT
+# =========================================================
+
+load_dotenv()
 
 
 # =========================================================
@@ -742,6 +751,35 @@ with st.sidebar:
 
     st.markdown("### 控制台")
 
+    # ---------- API Key 输入容错 ----------
+    # 优先用 UI 输入；缺省回退 .env；两处都没配置则友好提示
+    _env_key = os.getenv("DEEPSEEK_API_KEY", "") or ""
+    _is_placeholder = _env_key.startswith("your_") or not _env_key
+
+    st.markdown("#### 🔑 DeepSeek API Key")
+    st.caption(
+        "优先使用此处输入；留空则读取 .env"
+        + ("（⚠️ .env 未配置有效 Key）" if _is_placeholder else "（✓ .env 已配置）")
+    )
+    _ui_key = st.text_input(
+        "DEEPSEEK_API_KEY",
+        value="",
+        type="password",
+        placeholder="sk-..." if _is_placeholder else "（使用 .env 中的 Key）",
+        label_visibility="collapsed",
+    )
+
+    # 合成最终 Key：UI 输入优先，否则回退 .env
+    _final_key = (_ui_key.strip() if _ui_key and _ui_key.strip() else _env_key)
+    st.session_state["_deepseek_api_key"] = _final_key
+
+    if not _final_key or _final_key.startswith("your_"):
+        st.warning(
+            "⚠️ 未检测到有效 API Key。请在上方输入或配置 .env 后重试。"
+        )
+
+    st.divider()
+
     if st.button(
         "🔄 重新分析",
         help="清空文件哈希与 AI 结果缓存，强制重新跑一遍解析流水线"
@@ -815,28 +853,54 @@ uploaded_file = None
 
 
 # ---------------------------------------------------------
-# Tab 1: 文件上传（保留原有逻辑）
+# Tab 1: 文件上传（支持 JSON / CSV / XLSX）
 # ---------------------------------------------------------
+
+def _parse_tabular_file(uploaded_file):
+    """
+    用 pandas 读取 CSV / XLSX 文件，归一化为 [{...}, ...] 评论列表。
+
+    依赖：pandas / openpyxl
+    """
+    import pandas as pd
+
+    name = (uploaded_file.name or "").lower()
+    if name.endswith(".csv"):
+        df = pd.read_csv(uploaded_file)
+    elif name.endswith((".xlsx", ".xls")):
+        df = pd.read_excel(uploaded_file)
+    else:
+        raise ValueError(f"不支持的文件类型: {uploaded_file.name}")
+
+    # 转为 dict 列表，NaN 自动转 None
+    return df.where(pd.notna(df), None).to_dict(orient="records")
+
 
 with tab_upload:
 
     uploaded_file = st.file_uploader(
-        "上传 reviews.json",
-        type=["json"]
+        "上传评论文件（JSON / CSV / XLSX）",
+        type=["json", "csv", "xlsx"]
     )
 
     if uploaded_file:
 
         try:
 
-            reviews = json.load(
-                uploaded_file
-            )
+            _fname = (uploaded_file.name or "").lower()
+            if _fname.endswith(".json"):
+                reviews = json.load(uploaded_file)
+            elif _fname.endswith((".csv", ".xlsx", ".xls")):
+                reviews = _parse_tabular_file(uploaded_file)
+            else:
+                raise ValueError(
+                    "仅支持 .json / .csv / .xlsx 文件"
+                )
 
         except Exception as e:
 
             st.error(
-                f"❌ 无法读取 reviews.json：{e}"
+                f"❌ 无法读取文件：{e}"
             )
 
             st.stop()
@@ -844,7 +908,7 @@ with tab_upload:
         if not isinstance(reviews, list):
 
             st.error(
-                "❌ reviews.json 必须是 JSON 数组。"
+                "❌ 文件解析后必须是数组结构（每行一条评论）。"
             )
 
             st.stop()
@@ -910,9 +974,16 @@ with tab_fetch:
 
         except Exception as e:
 
-            st.error(
-                f"❌ 抓取失败：{e}"
-            )
+            # 限流特殊提示
+            if "429" in str(e) or "限流" in str(e):
+                st.error(
+                    f"❌ App Store 接口触发限流：{e}\n"
+                    "建议稍后重试或减少抓取数量。"
+                )
+            else:
+                st.error(
+                    f"❌ 抓取失败：{e}"
+                )
 
             st.stop()
 
@@ -1356,6 +1427,13 @@ st.html(
 
     </div>
     """)
+
+
+# 数据来源标签：实时生成 vs 缓存复用
+if _cache_hit:
+    st.markdown("🟡 **数据来源：本地缓存**（输入未变化，已复用上次 AI 结果以节省 Token）")
+else:
+    st.markdown("🟢 **数据来源：实时 AI 生成**（本次为全新解析流程）")
 
 
 ratings = []

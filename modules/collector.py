@@ -13,6 +13,7 @@ Collector Module
 """
 import json
 import re
+import time
 import requests
 
 # Apple 部分接口对默认 UA 敏感，统一带浏览器 UA
@@ -21,6 +22,23 @@ _HEADERS = {"User-Agent": "Mozilla/5.0"}
 # Apple RSS 单页最多 50 条，且最多 10 页（即 500 条上限）
 _RSS_PAGE_SIZE = 50
 _RSS_MAX_PAGES = 10
+
+# HTTP 429 限流最大重试次数与默认退避
+_RATE_LIMIT_MAX_RETRIES = 3
+_RATE_LIMIT_DEFAULT_BACKOFF = 5  # 秒
+
+
+class RateLimitError(Exception):
+    """Apple 接口触发 HTTP 429 限流。"""
+
+    def __init__(self, retry_after, attempts):
+        self.retry_after = retry_after
+        self.attempts = attempts
+        super().__init__(
+            f"App Store 接口触发限流（HTTP 429），"
+            f"已重试 {attempts} 次仍失败。"
+            f"建议稍后再试或减少抓取数量。"
+        )
 
 
 def collect_reviews():
@@ -235,16 +253,46 @@ def _fetch_reviews_page(app_id, page, country="cn"):
         page={page}/id={app_id}/sortBy=mostRecent/json
 
     Apple 限制最多 10 页（500 条）。超过会返回 HTTP 400。
+    遇到 HTTP 429 限流时，按 Retry-After 头退避重试最多 3 次。
     """
     country_lc = str(country).lower() or "cn"
     url = (
         f"https://itunes.apple.com/{country_lc}/rss/customerreviews"
         f"/page={page}/id={app_id}/sortBy=mostRecent/json"
     )
-    resp = requests.get(url, headers=_HEADERS, timeout=30)
-    resp.raise_for_status()
-    data = resp.json()
-    entries = data.get("feed", {}).get("entry", [])
+
+    last_exc = None
+    for attempt in range(1, _RATE_LIMIT_MAX_RETRIES + 1):
+        try:
+            resp = requests.get(url, headers=_HEADERS, timeout=30)
+            # 429 限流特殊处理
+            if resp.status_code == 429:
+                retry_after = 0
+                try:
+                    retry_after = int(resp.headers.get("Retry-After", "0") or "0")
+                except ValueError:
+                    retry_after = 0
+                wait = retry_after if retry_after > 0 else _RATE_LIMIT_DEFAULT_BACKOFF * attempt
+                print(
+                    f"[RSS {country.upper()}] HTTP 429 限流，"
+                    f"第 {attempt}/{_RATE_LIMIT_MAX_RETRIES} 次重试，"
+                    f"等待 {wait}s..."
+                )
+                last_exc = RateLimitError(retry_after, attempt)
+                time.sleep(wait)
+                continue
+            resp.raise_for_status()
+            data = resp.json()
+            entries = data.get("feed", {}).get("entry", [])
+            break
+        except requests.exceptions.RequestException as e:
+            # 非限流类网络异常：直接抛出（由调用方处理分页边界）
+            if isinstance(e, requests.exceptions.HTTPError) and e.response.status_code == 429:
+                continue
+            raise
+    else:
+        # 重试用尽
+        raise last_exc or RateLimitError(0, _RATE_LIMIT_MAX_RETRIES)
 
     # 单条评论时 RSS 会返回 dict 而非 list
     if isinstance(entries, dict):
@@ -347,6 +395,9 @@ def fetch_app_reviews(user_input, count=50):
     for page in range(1, pages_needed + 1):
         try:
             page_reviews = _fetch_reviews_page(app_id, page, country=country)
+        except RateLimitError:
+            # 限流：直接向上抛出，让 UI 提示用户
+            raise
         except requests.exceptions.HTTPError as e:
             # page>1 超出 Apple 上限返回 400，属正常边界，直接停止分页
             status = getattr(e.response, "status_code", None)

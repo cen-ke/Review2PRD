@@ -4,3 +4,5 @@ python-dotenv
 requests
 json-repair
 python-docx
+pandas
+openpyxl

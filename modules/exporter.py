@@ -128,7 +128,6 @@ def export_prd_to_docx(prd_list):
         io.BytesIO: Word 文档二进制流
     """
     from docx import Document
-    from docx.shared import Pt
 
     prd_list = prd_list or []
     doc = Document()

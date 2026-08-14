@@ -14,10 +14,34 @@ from .traceability import normalize_review_ids_in_testcases
 
 load_dotenv()
 
-client = OpenAI(
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
-    base_url="https://api.deepseek.com"
-)
+
+def get_llm_client():
+    """
+    获取 DeepSeek LLM 客户端。
+
+    Key 优先级：
+      1. Streamlit session_state["_deepseek_api_key"]（侧边栏 UI 输入）
+      2. 环境变量 DEEPSEEK_API_KEY（.env）
+
+    Raises:
+        RuntimeError: 两处都未配置有效 Key
+    """
+    api_key = None
+    try:
+        import streamlit as st
+        api_key = st.session_state.get("_deepseek_api_key") or None
+    except Exception:
+        pass
+
+    if not api_key or api_key.startswith("your_"):
+        api_key = os.getenv("DEEPSEEK_API_KEY", "") or None
+
+    if not api_key or api_key.startswith("your_"):
+        raise RuntimeError(
+            "未检测到有效的 DEEPSEEK_API_KEY。请在左侧侧边栏输入，或在 .env 文件中配置。"
+        )
+
+    return OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
 
 
 def generate_testcases(prd, total_reviews=None):
@@ -71,7 +95,7 @@ Product Requirements:
 {prd_text}
 """
 
-    response = client.chat.completions.create(
+    response = get_llm_client().chat.completions.create(
         model="deepseek-chat",
         messages=[
             {
