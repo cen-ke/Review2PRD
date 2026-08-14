@@ -1,14 +1,17 @@
 import json
 import html
 import re
+import hashlib
 
 import streamlit as st
 
-from modules.cleaner import clean_reviews
+from modules.cleaner import clean_reviews, clean_reviews_with_stats
 from modules.analyzer import analyze_reviews
 from modules.prd_generator import generate_prd
 from modules.testcase_generator import generate_testcases
 from modules.validator import validate_traceability
+from modules.collector import fetch_app_reviews
+from modules.exporter import export_prd_to_markdown, export_prd_to_docx
 
 
 # =========================================================
@@ -731,6 +734,30 @@ def get_traceability_counts(result, total):
 
 
 # =========================================================
+# SIDEBAR — 重新分析控制台
+# 点击后清空 last_file_hash 及 LLM 结果缓存，允许强制重跑
+# =========================================================
+
+with st.sidebar:
+
+    st.markdown("### 控制台")
+
+    if st.button(
+        "🔄 重新分析",
+        help="清空文件哈希与 AI 结果缓存，强制重新跑一遍解析流水线"
+    ):
+        for _key in (
+            "last_file_hash",
+            "findings",
+            "prd",
+            "testcases",
+        ):
+            st.session_state.pop(_key, None)
+        st.success("已清空缓存，即将重新分析...")
+        st.rerun()
+
+
+# =========================================================
 # HERO
 # =========================================================
 
@@ -755,7 +782,7 @@ st.html(
 
 
 # =========================================================
-# UPLOAD CARD
+# INPUT CARD
 # =========================================================
 
 st.html(
@@ -767,25 +794,152 @@ st.html(
         </div>
 
         <div class="upload-description">
-            上传包含客户评价的 JSON 文件，让 AI
-            将用户反馈转化为可执行的产品需求。
+            上传 JSON 文件或直接输入 App Store 应用名称，
+            让 AI 将用户反馈转化为可执行的产品需求。
         </div>
 
     </div>
     """)
 
 
-uploaded_file = st.file_uploader(
-    "上传 reviews.json",
-    type=["json"]
+# =========================================================
+# TABS — 两种输入模式
+# =========================================================
+
+tab_upload, tab_fetch = st.tabs(
+    ["📁 上传文件分析", "🔗 链接/App 名称直接分析"]
 )
+
+reviews = None
+uploaded_file = None
+
+
+# ---------------------------------------------------------
+# Tab 1: 文件上传（保留原有逻辑）
+# ---------------------------------------------------------
+
+with tab_upload:
+
+    uploaded_file = st.file_uploader(
+        "上传 reviews.json",
+        type=["json"]
+    )
+
+    if uploaded_file:
+
+        try:
+
+            reviews = json.load(
+                uploaded_file
+            )
+
+        except Exception as e:
+
+            st.error(
+                f"❌ 无法读取 reviews.json：{e}"
+            )
+
+            st.stop()
+
+        if not isinstance(reviews, list):
+
+            st.error(
+                "❌ reviews.json 必须是 JSON 数组。"
+            )
+
+            st.stop()
+
+
+# ---------------------------------------------------------
+# Tab 2: App Store 在线抓取
+# ---------------------------------------------------------
+
+with tab_fetch:
+
+    st.markdown(
+        "**输入 App Store 中的应用名称或 App ID**"
+    )
+
+    col_name, col_count = st.columns([3, 1])
+
+    with col_name:
+        app_name_input = st.text_input(
+            "App 名称 / ID / apps.apple.com 链接",
+            placeholder="如: Keep, 微信, 小红书, ID 414478124, 或粘贴 apps.apple.com/... 链接（含 us/cn 等区域）"
+        )
+
+    with col_count:
+        review_count = st.slider(
+            "抓取数量",
+            min_value=10,
+            max_value=200,
+            value=50,
+            step=10
+        )
+
+    if st.button(
+        "🚀 抓取并分析",
+        type="primary"
+    ):
+
+        if not app_name_input.strip():
+
+            st.error(
+                "❌ 请输入 App 名称或 ID。"
+            )
+
+            st.stop()
+
+        try:
+
+            with st.spinner(
+                f"正在从 App Store 抓取 '{app_name_input}' 的评论..."
+            ):
+
+                fetched = fetch_app_reviews(
+                    app_name_input.strip(),
+                    review_count
+                )
+
+            st.session_state["_fetched_reviews"] = fetched
+            st.session_state["_fetch_key"] = f"{app_name_input.strip()}:{review_count}"
+
+            st.success(
+                f"✓ 已抓取 {len(fetched)} 条评论。"
+            )
+
+        except Exception as e:
+
+            st.error(
+                f"❌ 抓取失败：{e}"
+            )
+
+            st.stop()
+
+    # 如果 session_state 里有抓取结果，加载到 reviews
+    if reviews is None and "_fetched_reviews" in st.session_state:
+        reviews = st.session_state["_fetched_reviews"]
+
+
+# ---------------------------------------------------------
+# 分析目标与限制（两种输入模式共享）
+# ---------------------------------------------------------
+
+analysis_goal = st.text_input(
+    "🎯 分析目标与限制（可选）",
+    placeholder="例如：重点关注低分评价、订阅转化率、或锻炼过程中的崩溃问题",
+    help="填写后 AI 将在分析评论与生成 PRD 时优先聚焦于该方向"
+)
+
+# 记录 analysis_goal 到 session_state（供缓存 key 比较，goal 变化则触发重跑）
+st.session_state["_analysis_goal"] = analysis_goal or ""
 
 
 # =========================================================
 # EMPTY STATE
 # =========================================================
 
-if not uploaded_file:
+if not reviews:
 
     st.html(
         """
@@ -800,7 +954,7 @@ if not uploaded_file:
             </div>
 
             <div class="empty-description">
-                上传 reviews.json 开始分析。
+                上传 reviews.json 或输入 App 名称开始分析。
             </div>
 
         </div>
@@ -809,29 +963,10 @@ if not uploaded_file:
     st.stop()
 
 
-# =========================================================
-# LOAD JSON
-# =========================================================
-
-try:
-
-    reviews = json.load(
-        uploaded_file
-    )
-
-except Exception as e:
-
-    st.error(
-        f"❌ 无法读取 reviews.json：{e}"
-    )
-
-    st.stop()
-
-
 if not isinstance(reviews, list):
 
     st.error(
-        "❌ reviews.json 必须是 JSON 数组。"
+        "❌ 评论数据必须是 JSON 数组。"
     )
 
     st.stop()
@@ -840,6 +975,49 @@ if not isinstance(reviews, list):
 st.success(
     f"✓ {len(reviews)} 条评论已加载。"
 )
+
+
+# =========================================================
+# SESSION STATE CACHE — 文件哈希防重
+# 输入没变时直接用缓存的 LLM 结果，避免重复调用 API 耗费 Token
+# =========================================================
+
+# 统一文件哈希：文件模式用文件内容 md5，抓取模式用 fetch_key
+if uploaded_file:
+    file_hash = "file:" + hashlib.md5(uploaded_file.getvalue()).hexdigest()
+elif st.session_state.get("_fetch_key"):
+    file_hash = "fetch:" + st.session_state["_fetch_key"]
+else:
+    file_hash = None
+
+# analysis_goal 变化同样触发重跑（防止 goal 变了但还沿用旧结果）
+_goal_text = (st.session_state.get("_analysis_goal") or "").strip()
+if _goal_text:
+    _goal_hash = hashlib.md5(_goal_text.encode("utf-8")).hexdigest()
+    if file_hash:
+        file_hash = f"{file_hash}|goal:{_goal_hash}"
+    else:
+        file_hash = f"goal:{_goal_hash}"
+
+# 是否命中上次的文件哈希缓存（findings 已存在即说明上次完整跑完）
+_cache_hit = bool(
+    file_hash
+    and st.session_state.get("last_file_hash") == file_hash
+    and "findings" in st.session_state
+)
+
+if file_hash and st.session_state.get("last_file_hash") != file_hash:
+    # 输入变了，清掉 LLM 结果缓存（保留 _fetched_reviews）
+    st.session_state["last_file_hash"] = file_hash
+    st.session_state.pop("findings", None)
+    st.session_state.pop("prd", None)
+    st.session_state.pop("testcases", None)
+
+if _cache_hit:
+    st.warning(
+        "⚠️ 检测到您上传了与上次完全相同的文件/数据！"
+        "已自动跳过重复的 AI 解析流程，避免消耗 Token。"
+    )
 
 
 # =========================================================
@@ -869,7 +1047,7 @@ st.info(
 
 try:
 
-    cleaned_reviews = clean_reviews(
+    cleaned_reviews, dedup_stats = clean_reviews_with_stats(
         reviews
     )
 
@@ -886,9 +1064,23 @@ try:
             "clean_reviews() 必须返回 list"
         )
 
+    if len(cleaned_reviews) == 0:
+        raise ValueError(
+            "clean_reviews() 返回了空列表——"
+            "原始数据中没有任何有效评论（可能字段名不匹配）。"
+            "请检查评论数据是否包含 content / review / text 字段。"
+        )
+
     st.success(
         f"✓ Step 1 completed · 已处理 {len(cleaned_reviews)} 条评论。"
     )
+
+    # 内部 content 去重提示
+    if dedup_stats.get("duplicates_removed", 0) > 0:
+        st.info(
+            f"ℹ️ 自动清理完成：已剔除 {dedup_stats['duplicates_removed']} 条重复评论，"
+            f"剩余 {dedup_stats['remaining']} 条有效评论进行 AI 分析"
+        )
 
 except Exception as e:
 
@@ -916,13 +1108,19 @@ st.info(
 
 try:
 
-    with st.spinner(
-        "AI 正在分析评论，请稍候..."
-    ):
+    if "findings" in st.session_state:
+        findings = st.session_state["findings"]
+    else:
+        with st.spinner(
+            "AI 正在分析评论，请稍候..."
+        ):
 
-        findings = analyze_reviews(
-            cleaned_reviews
-        )
+            findings = analyze_reviews(
+                cleaned_reviews,
+                analysis_goal=analysis_goal,
+            )
+
+        st.session_state["findings"] = findings
 
     if findings is None:
         raise ValueError(
@@ -974,14 +1172,20 @@ st.info(
 
 try:
 
-    with st.spinner(
-        "AI 正在生成 Product Requirements..."
-    ):
+    if "prd" in st.session_state:
+        prd = st.session_state["prd"]
+    else:
+        with st.spinner(
+            "AI 正在生成 Product Requirements..."
+        ):
 
-        prd = generate_prd(
-            findings,
-            total_reviews=len(cleaned_reviews)
-        )
+            prd = generate_prd(
+                findings,
+                total_reviews=len(cleaned_reviews),
+                analysis_goal=analysis_goal,
+            )
+
+        st.session_state["prd"] = prd
 
     if prd is None:
         raise ValueError(
@@ -1032,14 +1236,19 @@ st.info(
 
 try:
 
-    with st.spinner(
-        "AI 正在生成 QA Test Cases..."
-    ):
+    if "testcases" in st.session_state:
+        testcases = st.session_state["testcases"]
+    else:
+        with st.spinner(
+            "AI 正在生成 QA Test Cases..."
+        ):
 
-        testcases = generate_testcases(
-            prd,
-            total_reviews=len(cleaned_reviews)
-        )
+            testcases = generate_testcases(
+                prd,
+                total_reviews=len(cleaned_reviews)
+            )
+
+        st.session_state["testcases"] = testcases
 
     if testcases is None:
         raise ValueError(
@@ -1505,6 +1714,16 @@ else:
             )
         )
 
+        target_version = safe_text(
+            get_value(
+                req,
+                "target_version",
+                "版本规划",
+                "目标版本",
+                default="未指定"
+            )
+        )
+
         criteria = get_list(
             req,
             "acceptance_criteria",
@@ -1537,6 +1756,14 @@ else:
 
                 <div class="req-text">
                     {priority}
+                </div>
+
+                <div class="req-label">
+                    Target Version
+                </div>
+
+                <div class="req-text">
+                    {target_version}
                 </div>
 
             </div>
@@ -1583,6 +1810,50 @@ else:
 
                         </div>
                         """)
+
+
+# =========================================================
+# PRD EXPORT — 下载 Markdown / Word 文档
+# =========================================================
+
+# 生成导出数据（PRD 为空时按钮禁用）
+if requirements:
+    try:
+        md_data = export_prd_to_markdown(requirements)
+        docx_data = export_prd_to_docx(requirements)
+        _export_disabled = False
+    except Exception as e:
+        st.error(f"❌ 导出数据生成失败：{e}")
+        md_data = ""
+        docx_data = b""
+        _export_disabled = True
+else:
+    md_data = ""
+    docx_data = b""
+    _export_disabled = True
+
+st.markdown("##### 导出 PRD 文档")
+_col_dl1, _col_dl2 = st.columns(2)
+
+with _col_dl1:
+    st.download_button(
+        "📥 导出 PRD (.md)",
+        data=md_data,
+        file_name="PRD_Requirements.md",
+        mime="text/markdown",
+        disabled=_export_disabled,
+        help="请先生成 PRD" if _export_disabled else "下载 Markdown 格式的 PRD 文档",
+    )
+
+with _col_dl2:
+    st.download_button(
+        "📥 导出 PRD (.docx)",
+        data=docx_data,
+        file_name="PRD_Requirements.docx",
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        disabled=_export_disabled,
+        help="请先生成 PRD" if _export_disabled else "下载 Word 格式的 PRD 文档",
+    )
 
 
 # =========================================================

@@ -3,69 +3,102 @@
 
 职责：
 1. normalize_review_id() — 把 AI 可能返回的任意 review 引用格式
-   （R1、Review 1、评论1、review-1、REVIEW-001、1、"1" …）
+   （R1、Review 1、评论1、review-1、REVIEW-001、审查 REVIEW-001 …）
    规范化为稳定的 REVIEW-NNN 字面量。
 
 2. normalize_review_ids_in_findings / prd / testcases — 在各 AI
    模块返回结果后立即调用，保证后续环节只看到精确 review_id。
-
-所有规范化都**基于原始 cleaned_reviews 列表长度** —— REVIEW-NNN 的
-"NNN" 就是 cleaner.py 分配时的序号（第 1 条 → 001，第 2 条 → 002...）。
-只要 cleaned_reviews 的顺序不变，映射就完全稳定。
 """
 import re
 
 
-_NAMED_RE = re.compile(
-    r"(?:\b|^)(?:Review|review|复习|评论|R|r)\s*[-_#]?\s*(\d+)"
+# 优先匹配标准 REVIEW-NNN 格式（含中英文前缀干扰）。
+# 必须放在兜底之前，避免 "REQ-001-005" 这类 ID 被误判。
+_REVIEW_NNN_RE = re.compile(r"REVIEW[-_\s:：]*(\d+)", re.IGNORECASE)
+
+# LLM 可能附加的中文/英文前缀。
+_PREFIX = (
+    r"(?:审查|评论|复习|评审|评估|评测|评议|review|Review|REVIEW|R|r)"
 )
 
-# REVIEW-001 本身也匹配（提取 001），方便把 REVIEW-001 归一到同一格式
-_REVIEW_NNN_RE = re.compile(r"^REVIEW-(\d+)$", re.IGNORECASE)
+# 命名式：前缀词 + 可选分隔符 + 数字。
+_NAMED_RE = re.compile(
+    rf"{_PREFIX}\s*[-_#:：]?\s*(\d+)",
+    re.IGNORECASE,
+)
+
+# 兜底：字符串里任意数字。
+_DIGIT_FALLBACK_RE = re.compile(r"(\d+)")
 
 
-def normalize_review_id(raw, total_reviews=None):
+def normalize_review_id(review_ref, total_reviews=None):
     """
-    把任意 review 引用规范化为 REVIEW-NNN。
+    终极容错 Review ID 解析。
+    能吞掉任意中文/英文前缀（"审查"、"评论"、"Review" 等），
+    提取数字并格式化为标准 "REVIEW-001"（补零 3 位）。
+
+    匹配优先级：
+      1. REVIEW-NNN 格式（最精确，避免 "REQ-001-005" 误中）
+      2. 命名式前缀 + 数字（"审查 1"、"Review 2"、"R-3"）
+      3. 纯数字（int 或 "5"）
+      4. 兜底：硬扫字符串里第一个数字
 
     参数:
-      raw:          任意类型值（str、int、None …）
-      total_reviews: cleaned_reviews 的长度；用来校验下标是否越界。
-                     传 None 则不做越界检查，只做格式转换。
+      review_ref:    任意类型值（str、int、None …）
+      total_reviews: cleaned_reviews 的长度；用来校验越界。
+                     传 None 则不做越界检查。
 
     返回:
-      str: "REVIEW-NNN" — 规范化后的精确 id。
-      None: 完全无法解析或超出范围。
+      str: "REVIEW-NNN"
+      None: 无法解析或超出 [1, total_reviews] 范围
     """
-    if raw is None:
+    if not review_ref:
         return None
 
-    # ---------- 1. REVIEW-001 格式本身 ----------
-    if isinstance(raw, str):
-        m = _REVIEW_NNN_RE.match(raw.strip())
+    # ---------- 辅助：越界检查 ----------
+    def _valid(n):
+        return total_reviews is None or (1 <= n <= total_reviews)
+
+    # ---------- 1. 字符串 ----------
+    if isinstance(review_ref, str):
+        text = review_ref.strip()
+        if not text:
+            return None
+
+        # 1a. 优先匹配 REVIEW-NNN（吞掉前缀干扰，如 "审查 REVIEW-001"）
+        m = _REVIEW_NNN_RE.search(text)
         if m:
             n = int(m.group(1))
-            if total_reviews is None or (1 <= n <= total_reviews):
-                return f"REVIEW-{n:03d}"
+            return f"REVIEW-{n:03d}" if _valid(n) else None
 
-    # ---------- 2. 命名式：Review 1 / R1 / r-1 / 评论1 / 复习1 ----------
-    if isinstance(raw, str):
-        stripped = raw.strip()
-        m = _NAMED_RE.search(stripped)
+        # 1b. 命名式：前缀词 + 数字（"评论 1"、"R1"、"review-2"）
+        m = _NAMED_RE.search(text)
         if m:
             n = int(m.group(1))
-            if total_reviews is None or (1 <= n <= total_reviews):
-                return f"REVIEW-{n:03d}"
+            return f"REVIEW-{n:03d}" if _valid(n) else None
 
-    # ---------- 3. 纯数字：int 或可转 int 的 str ----------
+        # 1c. 纯数字字符串
+        try:
+            n = int(text)
+            return f"REVIEW-{n:03d}" if _valid(n) else None
+        except ValueError:
+            pass
+
+        # 1d. 兜底：硬扫第一个数字
+        m = _DIGIT_FALLBACK_RE.search(text)
+        if m:
+            n = int(m.group(1))
+            return f"REVIEW-{n:03d}" if _valid(n) else None
+
+        return None
+
+    # ---------- 2. 非字符串：尝试 int ----------
     try:
-        n = int(raw)
-        if total_reviews is None or (1 <= n <= total_reviews):
-            return f"REVIEW-{n:03d}"
+        n = int(review_ref)
+        return f"REVIEW-{n:03d}" if _valid(n) else None
     except (TypeError, ValueError):
         pass
 
-    # ---------- 4. 无法解析 ----------
     return None
 
 
@@ -142,9 +175,6 @@ def normalize_review_ids_in_testcases(testcases, total_reviews):
     """
     对 generate_testcases 的输出：
     testcases["test_cases"][*]["source_review_ids"] 全部规范化。
-
-    只改 source_review_ids，其他测试用例字段（preconditions、steps、
-    expected_result、title 等）完全不动。
     """
     if not isinstance(testcases, dict):
         return testcases

@@ -15,18 +15,34 @@ client = OpenAI(
     base_url="https://api.deepseek.com"
 )
 
-def analyze_reviews(reviews):
+def analyze_reviews(reviews, analysis_goal=None):
     """
     分析清洗后的评论数据，提取结构化的 AI Findings。
 
     Args:
-        reviews (list): 清洗后的评论列表
+        reviews (list):     清洗后的评论列表
+        analysis_goal (str): 可选的用户分析目标，AI 将优先聚焦该方向
+
     Returns:
         dict: 包含 findings 列表的字典
     """
     print("Analyze Reviews...")
     total_reviews = len(reviews) if isinstance(reviews, list) else None
     reviews_text = json.dumps(reviews, ensure_ascii=False)
+
+    goal_suffix = ""
+    if analysis_goal and str(analysis_goal).strip():
+        goal_text = str(analysis_goal).strip()
+        goal_suffix = f"""
+
+User Analysis Focus:
+{goal_text}
+
+Prioritize analysis around the user's focus goals.
+If the focus relates to low ratings, crashes, conversion, or specific problem areas,
+ensure the findings strongly reflect those areas first.
+"""
+
     prompt = f"""
 You are an expert product analyst.
 Analyze the following app reviews.
@@ -59,6 +75,7 @@ Important:
   Do not include HTML tags (such as <p>, </p>, <br>, <strong>, <li>) in any field value.
   Do not include HTML entities (such as &lt;p&gt;, &amp;, &nbsp;) in any field value.
   Use plain text only in all field values.
+{goal_suffix}
 
 Reviews:
 {reviews_text}
@@ -76,12 +93,14 @@ Reviews:
                 "content": prompt
             }
         ],
-        temperature=0.2
+        temperature=0.2,
+        timeout=120
     )
 
     result = response.choices[0].message.content
 
-    findings = json.loads(result)
+    from .json_utils import safe_json_loads
+    findings = safe_json_loads(result)
 
     # 代码级强制规范化：无论 AI 实际返回什么格式
     # （R1 / Review 1 / 评论1 / REVIEW-001），都统一成 REVIEW-NNN。

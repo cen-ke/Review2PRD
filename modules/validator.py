@@ -4,37 +4,10 @@ Validator Module
 提供确定性的 ID 规范化解析与无幻觉/无断链检测看板。
 """
 from .traceability import (
-    normalize_review_ids_list,
+    normalize_review_id,
     normalize_review_ids_in_prd,
     normalize_review_ids_in_testcases,
 )
-
-
-def resolve_review(review_ref, reviews, review_id_set, review_map, total_reviews):
-    """
-    Review 引用解析 —— 入口先做一次确定性规范化，再精确匹配。
-
-    1. 先用 traceability.normalize_review_id 把任意格式
-       （Review 1 / R1 / 评论1 / 1 / REVIEW-001）统一成 REVIEW-NNN。
-       这一步是 100% 确定性的代码，不依赖 prompt。
-    2. 再在 review_id_set 中精确命中。
-
-    PRD 顺序变化时依然正确：因为规范化基于 cleaner 分配的序号，
-    而不是 validator 当前接收到的 reviews 的位置。
-    """
-
-    if review_ref is None or review_ref == "":
-        return None
-
-    from .traceability import normalize_review_id
-
-    normalized = normalize_review_id(review_ref, total_reviews)
-
-    # 规范化后的值必须精确命中 review_id_set
-    if normalized is not None and normalized in review_id_set:
-        return review_map.get(normalized)
-
-    return None
 
 
 def validate_traceability(reviews, findings, prd, testcases):
@@ -60,8 +33,11 @@ def validate_traceability(reviews, findings, prd, testcases):
     for review in reviews:
         if not isinstance(review, dict):
             continue
-        rid = review.get("review_id") or review.get("id")
-        if rid is not None:
+        raw_rid = review.get("review_id") or review.get("id")
+        if raw_rid is not None:
+            # 规范化 review_id（把 int 1 / "Review 1" → REVIEW-001），
+            # 确保与 normalize_review_id 的输出格式一致。
+            rid = normalize_review_id(raw_rid, total_reviews) or str(raw_rid)
             review_map[rid] = review
             review_id_set.add(rid)
 
@@ -156,12 +132,14 @@ def validate_traceability(reviews, findings, prd, testcases):
 
             for review_ref in source_review_ids:
 
-                if resolve_review(
-                    review_ref, reviews, review_id_set, review_map, total_reviews
-                ) is None:
+                # 确定性规范化：吞掉 "审查"/"评论" 等前缀，提纯为 REVIEW-NNN
+                normalized = normalize_review_id(review_ref, total_reviews)
+
+                if normalized is None or normalized not in review_id_set:
 
                     warnings.append(
                         f"Review {review_ref} does not exist"
+                        f" (normalized: {normalized})"
                     )
 
         # -------------------------
@@ -244,12 +222,14 @@ def validate_traceability(reviews, findings, prd, testcases):
 
             for review_ref in source_review_ids:
 
-                if resolve_review(
-                    review_ref, reviews, review_id_set, review_map, total_reviews
-                ) is None:
+                # 确定性规范化：吞掉 "审查"/"评论" 等前缀，提纯为 REVIEW-NNN
+                normalized = normalize_review_id(review_ref, total_reviews)
+
+                if normalized is None or normalized not in review_id_set:
 
                     errors.append(
                         f"Review {review_ref} does not exist"
+                        f" (normalized: {normalized})"
                     )
 
         # =========================

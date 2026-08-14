@@ -64,6 +64,7 @@ Important:
 - Do not include explanations before or after the JSON.
 - Return ONLY a JSON object.
 - Do not add extra fields.
+- 请保持输出简洁精炼，为每个需求生成 1-2 个最核心的测试用例即可，严禁生成重复或过于冗长的文本。
 
 Product Requirements:
 
@@ -82,7 +83,8 @@ Product Requirements:
                 "content": prompt
             }
         ],
-        temperature=0.2
+        temperature=0.2,
+        timeout=120
     )
 
     result = response.choices[0].message.content
@@ -91,15 +93,8 @@ Product Requirements:
     print(result)
     print("=======================================")
 
-    json_start = result.find("{")
-    json_end = result.rfind("}") + 1
-
-    if json_start == -1 or json_end == 0:
-        raise ValueError("DeepSeek did not return valid JSON.")
-
-    result = result[json_start:json_end]
-
-    testcases = json.loads(result)
+    from .json_utils import safe_json_loads
+    testcases = safe_json_loads(result)
 
     # 代码级强制规范化：即使 AI 把 REVIEW-001 改写成 R1 / Review 1，
     # 也强制还原。只改 source_review_ids，其他字段保持原样。
