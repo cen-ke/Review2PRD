@@ -1,0 +1,17 @@
+[
+    {
+        "id": 1,
+        "rating": 1,
+        "text": "The app crashes every time I start a workout."
+    },
+    {
+        "id": 2,
+        "rating": 5,
+        "text": "Great design and easy to use."
+    },
+    {
+        "id": 3,
+        "rating": 2,
+        "text": "Notifications do not work."
+    }
+]
