@@ -1,6 +1,6 @@
 # Review2PRD
 
-基于 Large Language Model（LLM）的用户评论分析工具，可自动将用户评价转换为产品需求（PRD）、版本规划（Release Plan）、验收标准（Acceptance Criteria）、测试用例（Test Cases），并完成全流程可追溯性验证（Traceability Validation）。
+> 基于 Large Language Model（LLM）的用户评论分析工具，可自动将用户评价转换为产品需求（PRD）、版本规划（Release Plan）、验收标准（Acceptance Criteria）、测试用例（Test Cases），并完成全流程可追溯性验证（Traceability Validation）。
 
 ---
 
@@ -9,11 +9,11 @@
 在产品开发过程中，产品经理通常需要阅读大量用户评论，从中整理问题、分析需求，再编写 PRD 和测试用例。整个过程耗时较长，而且面对大量评论时容易遗漏重要信息。
 
 随着大语言模型的发展，这部分工作可以借助 AI 自动完成，但 LLM 在生成内容时存在输出格式不稳定、引用信息不一致等问题，例如：
-* Review 1 / review-001 / 评论1 / R-01 / Review#1
+* `Review 1` / `review-001` / `评论1` / `R-01` / `Review#1`
 
 这些混乱的格式会导致后续的需求推导与测试用例无法精准关联到原始反馈。
 
-Review2PRD 通过引入 **Traceability Pipeline** 和 **容错清洗管道**，实现了从用户反馈到产品需求的全流程结构化输出，并通过统一的引用规范与追溯校验看板，保证每一条生成的测试用例都能 100% 精准溯源到真实用户评论。
+**Review2PRD** 通过引入 **Traceability Pipeline** 和 **容错清洗管道**，实现了从用户反馈到产品需求的全流程结构化输出，并通过统一的引用规范与追溯校验看板，保证每一条生成的测试用例都能 100% 精准溯源到真实用户评论。
 
 ---
 
@@ -29,10 +29,16 @@ Review2PRD 通过引入 **Traceability Pipeline** 和 **容错清洗管道**，�
 
 ---
 
+## 🌐 高健壮性网络与数据降级策略
+
+> **内置多重 Fallback 机制**：抓取 App Store 评论时优先调用 Search API 与 RSS，若遇到网络封锁、超时或频控限流，系统将**自动无缝降级加载对应应用的预载数据**，确保 AI 分析、PRD 生成与测试用例导出等核心链条 **100% 可靠可用**。
+
+---
+
 ## 🛠️ 技术栈
 
 - **语言 / 框架**：Python 3.10+ / Streamlit
-- **LLM 集成**：OpenAI API / Prompt Engineering / `json-repair` (结构化 JSON 容错)
+- **LLM 集成**：OpenAI API / DeepSeek API / Prompt Engineering / `json-repair` (结构化 JSON 容错)
 - **数据抓取与处理**：`requests` / `app-store-scraper` / `pandas` / `python-docx`
 - **算法与校验**：MD5 文件签名 / 正则编号规范化 / 自定义关联校验器
 
