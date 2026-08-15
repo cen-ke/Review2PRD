@@ -1,9 +1,36 @@
 """
 JSON Utils
 容错 JSON 解析：剥离 Markdown 标记 → 直接解析 → json-repair 修复 → 提取最外层。
+API Key 安全清理：strip + 过滤非 ASCII 字符，防止 urllib3 latin-1 编码错误。
 """
 import json
 import re
+
+
+def sanitize_api_key(key):
+    """
+    清理 API Key，防止 urllib3 抛出 'latin-1 codec can't encode' 错误。
+
+    处理步骤：
+      1. None / 空值直接返回
+      2. strip 首尾空白（包括不可见字符如 BOM、零宽空格等）
+      3. 过滤掉非 ASCII 可打印字符（仅保留 0x20~0x7E）
+      4. 再次 strip
+
+    Args:
+        key: 原始 API Key 字符串
+
+    Returns:
+        清理后的安全 API Key
+    """
+    if not key or not isinstance(key, str):
+        return key
+    # strip 首尾空白（包括 BOM \ufeff 等不可见字符）
+    key = key.strip().strip("\ufeff").strip()
+    # 仅保留 ASCII 可打印字符（0x20 空格 ~ 0x7E 波浪号）
+    # 这会剔除任何非 Latin-1 兼容字符，防止 urllib3 headers 编码错误
+    key = "".join(c for c in key if 32 <= ord(c) <= 126)
+    return key.strip()
 
 
 def safe_json_loads(text):

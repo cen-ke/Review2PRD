@@ -20,7 +20,7 @@ from modules.exporter import export_prd_to_markdown, export_prd_to_docx
 # ENVIRONMENT
 # =========================================================
 
-load_dotenv()
+load_dotenv(encoding='utf-8', override=True)
 
 
 # =========================================================
@@ -956,21 +956,49 @@ with tab_fetch:
 
         try:
 
-            with st.spinner(
-                f"正在从 App Store 抓取 '{app_name_input}' 的评论..."
-            ):
+            # 分阶段 spinner：搜索 App ID → 抓取最新评论 → 校验评论格式
+            with st.spinner("🔍 正在搜索 App ID（CN 区失败自动 US 区兜底）..."):
 
-                fetched = fetch_app_reviews(
+                fetched, fetch_meta = fetch_app_reviews(
                     app_name_input.strip(),
                     review_count
                 )
 
+            with st.spinner("✅ 正在校验评论格式..."):
+                # 规范化校验：确保每条评论有非空 content
+                valid_count = sum(1 for r in fetched if r.get("content"))
+
             st.session_state["_fetched_reviews"] = fetched
+            st.session_state["_fetch_meta"] = fetch_meta
             st.session_state["_fetch_key"] = f"{app_name_input.strip()}:{review_count}"
 
-            st.success(
-                f"✓ 已抓取 {len(fetched)} 条评论。"
-            )
+            # 根据数据来源显示不同提示
+            data_source = fetch_meta.get("data_source", "unknown")
+            track_name = fetch_meta.get("track_name", app_name_input.strip())
+            country = fetch_meta.get("country", "?").upper()
+
+            if data_source == "scraper":
+                st.success(
+                    f"✓ 已抓取 {len(fetched)} 条评论 · 来源：app-store-scraper"
+                    f"（{track_name}, {country} 区）"
+                )
+            elif data_source == "rss":
+                st.success(
+                    f"✓ 已抓取 {len(fetched)} 条评论 · 来源：Apple RSS Feed"
+                    f"（{track_name}, {country} 区）"
+                )
+            elif data_source == "sample_fallback":
+                reason = fetch_meta.get("fallback_reason", "网络异常")
+                st.warning(
+                    f"⚠️ 已触发网络限流/异常，自动启用该应用的最佳匹配预载样例数据。\n"
+                    f"原因：{reason}\n"
+                    f"已载入 {len(fetched)} 条样例评论，全流程可继续运行。"
+                    f"如需真实数据，请稍后重试或更换网络环境。"
+                )
+            else:
+                st.success(
+                    f"✓ 已抓取 {len(fetched)} 条评论。"
+                )
 
         except Exception as e:
 

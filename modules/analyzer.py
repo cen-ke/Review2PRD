@@ -8,8 +8,9 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from .traceability import normalize_review_ids_in_findings
+from .json_utils import sanitize_api_key
 
-load_dotenv()
+load_dotenv(encoding='utf-8', override=True)
 
 
 def get_llm_client():
@@ -32,6 +33,9 @@ def get_llm_client():
 
     if not api_key or api_key.startswith("your_"):
         api_key = os.getenv("DEEPSEEK_API_KEY", "") or None
+
+    # 安全清理：strip + 过滤非 ASCII 字符，防止 latin-1 编码错误
+    api_key = sanitize_api_key(api_key)
 
     if not api_key or api_key.startswith("your_"):
         raise RuntimeError(
