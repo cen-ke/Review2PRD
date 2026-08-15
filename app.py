@@ -8,19 +8,51 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from modules.cleaner import clean_reviews, clean_reviews_with_stats
-from modules.analyzer import analyze_reviews
-from modules.prd_generator import generate_prd
-from modules.testcase_generator import generate_testcases
-from modules.validator import validate_traceability
 from modules.collector import fetch_app_reviews
-from modules.exporter import export_prd_to_markdown, export_prd_to_docx
 
 
 # =========================================================
-# ENVIRONMENT
+# ENVIRONMENT (延迟加载，避免首屏同步 IO)
 # =========================================================
 
-load_dotenv(encoding='utf-8', override=True)
+@st.cache_data(show_spinner=False)
+def _load_env_cached():
+    """缓存 .env 加载结果，避免每次 rerun 重复读文件。"""
+    load_dotenv(encoding='utf-8', override=True)
+    return True
+
+# 首次调用（命中缓存后零开销）
+_load_env_cached()
+
+
+# =========================================================
+# 延迟导入 LLM 模块（避免首屏导入 openai / dotenv 重 IO）
+# =========================================================
+
+@st.cache_resource(show_spinner=False)
+def _get_llm_funcs():
+    """延迟导入 LLM 相关模块，仅在真正开始分析时才加载。"""
+    from modules.analyzer import analyze_reviews
+    from modules.prd_generator import generate_prd
+    from modules.testcase_generator import generate_testcases
+    from modules.validator import validate_traceability
+    return {
+        "analyze_reviews": analyze_reviews,
+        "generate_prd": generate_prd,
+        "generate_testcases": generate_testcases,
+        "validate_traceability": validate_traceability,
+    }
+
+
+# =========================================================
+# 缓存本地样例数据读取（避免重复文件 IO）
+# =========================================================
+
+@st.cache_data(show_spinner=False)
+def _load_sample_reviews_cached():
+    """缓存 sample_data/reviews.json 读取结果。"""
+    from modules.collector import collect_reviews
+    return collect_reviews()
 
 
 # =========================================================
@@ -1205,6 +1237,23 @@ st.info(
 )
 
 
+# ---------- API Key 安全拦截 ----------
+# 主流程进入 LLM 调用前，二次校验 Key 是否已配置
+# 防止用户忽略侧边栏 warning 直接点开始分析导致 RuntimeError crash
+_api_key = st.session_state.get("_deepseek_api_key") or ""
+if not _api_key or _api_key.startswith("your_"):
+    st.warning(
+        "⚠️ 请先在侧边栏配置您的 API Key 以继续分析。"
+        "\n\n"
+        "操作方式：\n"
+        "1. 点击左侧「>」展开侧边栏\n"
+        "2. 在「🔑 DeepSeek API Key」输入框中填入您的 Key（sk-...）\n"
+        "3. 或在项目根目录的 .env 文件中配置 DEEPSEEK_API_KEY=sk-...\n\n"
+        "获取地址：https://platform.deepseek.com/api_keys"
+    )
+    st.stop()
+
+
 try:
 
     if "findings" in st.session_state:
@@ -1214,7 +1263,7 @@ try:
             "AI 正在分析评论，请稍候..."
         ):
 
-            findings = analyze_reviews(
+            findings = _get_llm_funcs()["analyze_reviews"](
                 cleaned_reviews,
                 analysis_goal=analysis_goal,
             )
@@ -1278,7 +1327,7 @@ try:
             "AI 正在生成 Product Requirements..."
         ):
 
-            prd = generate_prd(
+            prd = _get_llm_funcs()["generate_prd"](
                 findings,
                 total_reviews=len(cleaned_reviews),
                 analysis_goal=analysis_goal,
@@ -1342,7 +1391,7 @@ try:
             "AI 正在生成 QA Test Cases..."
         ):
 
-            testcases = generate_testcases(
+            testcases = _get_llm_funcs()["generate_testcases"](
                 prd,
                 total_reviews=len(cleaned_reviews)
             )
@@ -1402,7 +1451,7 @@ try:
         "正在执行 Traceability Validation..."
     ):
 
-        result = validate_traceability(
+        result = _get_llm_funcs()["validate_traceability"](
             cleaned_reviews,   # 必须传带 review_id 的 cleaned_reviews，
             findings,          # 不能传原始 reviews.json（无 id），否则
             prd,               # review_id_set 为空，全部会被判不存在。
@@ -1925,6 +1974,8 @@ else:
 # 生成导出数据（PRD 为空时按钮禁用）
 if requirements:
     try:
+        # 延迟导入 exporter（python-docx 重 IO，避免首屏加载）
+        from modules.exporter import export_prd_to_markdown, export_prd_to_docx
         md_data = export_prd_to_markdown(requirements)
         docx_data = export_prd_to_docx(requirements)
         _export_disabled = False

@@ -30,10 +30,11 @@ _RSS_MAX_PAGES = 10
 _RATE_LIMIT_MAX_RETRIES = 3
 _RATE_LIMIT_DEFAULT_BACKOFF = 5  # 秒
 
-# 统一短超时：5 秒，防止网络卡死导致 UI 无响应
-_SEARCH_TIMEOUT = 5    # Search/Lookup API
-_RSS_TIMEOUT = 5       # RSS 单页抓取
-_SCRAPER_TIMEOUT = 15  # app-store-scraper 内部多请求，给长一点
+# 统一短超时：3 秒，防止网络卡死导致 UI 无响应
+# 只要超过 3 秒没有响应，立马放弃并快速切入预载样例数据
+_SEARCH_TIMEOUT = 3    # Search/Lookup API
+_RSS_TIMEOUT = 3       # RSS 单页抓取
+_SCRAPER_TIMEOUT = 3   # app-store-scraper 抓取超时
 
 
 class RateLimitError(Exception):
@@ -466,17 +467,41 @@ def _fetch_via_app_store_scraper(app_id, track_name, count, country):
         return []
 
     try:
+        import threading
+
         country_lc = str(country).lower() or "cn"
         app = AppStore(
             country=country_lc,
             app_name=str(track_name),
             app_id=int(app_id),
         )
-        # how_many 取需要数量，sleep 避免被限流
-        app.review(how_many=count, sleep=0.1)
-        raw_reviews = getattr(app, "reviews", []) or []
+
+        # 用线程封装实现超时控制（app-store-scraper 原生不支持 timeout）
+        result_holder = {}
+
+        def _do_scrape():
+            try:
+                app.review(how_many=count, sleep=0.1)
+                result_holder["reviews"] = getattr(app, "reviews", []) or []
+            except Exception as e:
+                result_holder["error"] = e
+
+        t = threading.Thread(target=_do_scrape, daemon=True)
+        t.start()
+        t.join(timeout=_SCRAPER_TIMEOUT)
+
+        if t.is_alive():
+            # 超时：放弃 scraper，快速降级
+            print(f"[Scraper] 超时（{_SCRAPER_TIMEOUT}s），放弃并降级")
+            return []
+
+        if "error" in result_holder:
+            print(f"[Scraper] app-store-scraper({country}) 抓取失败：{result_holder['error']}")
+            return []
+
+        raw_reviews = result_holder.get("reviews", [])
     except Exception as e:
-        print(f"[Scraper] app-store-scraper({country}) 抓取失败：{e}")
+        print(f"[Scraper] app-store-scraper({country}) 初始化失败：{e}")
         return []
 
     reviews = []
@@ -528,7 +553,21 @@ def fetch_app_reviews(user_input, count=50):
         ValueError: 仅当 _resolve_app 在 CN+US 两区都搜不到应用时
     """
     # 1. 解析 app（URL → 纯数字 → 名称检索；CN 失败自动 US 兜底）
-    app_id, track_name, country = _resolve_app(user_input)
+    # 若解析失败（应用不存在/网络不通），直接走 sample_data 兜底，不 crash
+    try:
+        app_id, track_name, country = _resolve_app(user_input)
+    except (ValueError, Exception) as e:
+        # 解析完全失败：网络异常或应用不存在 → 兜底 sample_data
+        print(f"[Resolve] 应用解析失败，直接兜底 sample_data：{e}")
+        reviews = _load_sample_reviews_fallback(str(user_input))
+        return reviews, {
+            "data_source": "sample_fallback",
+            "app_id": "unknown",
+            "track_name": str(user_input),
+            "country": "unknown",
+            "fallback_reason": f"应用解析失败（{type(e).__name__}）：{e}",
+        }
+
     print(
         f"Fetching reviews: app_id={app_id}, name={track_name}, "
         f"country={country.upper()}, count={count}"
